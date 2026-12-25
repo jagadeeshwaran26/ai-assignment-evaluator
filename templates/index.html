@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Automated Assignment Evaluator</title>
+<style>
+  body{font-family:system-ui,sans-serif;max-width:960px;margin:0 auto;padding:16px;background:#f5f6fa;color:#222}
+  label{display:block;font-weight:600;margin-top:10px}
+  textarea,input[type=text],input[type=number]{width:100%;box-sizing:border-box;border:1px solid #ccc;border-radius:8px;padding:9px;font-size:14px;font-family:inherit}
+  textarea{height:110px}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
+  button{padding:10px 14px;border-radius:8px;border:none;background:#4f46e5;color:#fff;font-size:14px;cursor:pointer}
+  button.alt{background:#e5e7eb;color:#222}
+  button.tab{background:#e5e7eb;color:#222} button.tab.on{background:#4f46e5;color:#fff}
+  .card{background:#fff;border:1px solid #ddd;border-radius:10px;padding:14px;margin:12px 0}
+  .big{font-size:40px;font-weight:700} .grade{font-size:40px;font-weight:700;color:#4f46e5;margin-left:14px}
+  .pill{display:inline-block;background:#eef;border-radius:6px;padding:4px 8px;margin:3px;font-size:13px}
+  .ok{background:#d1fae5} .bad{background:#fee2e2}
+  .warn{color:#b45309;font-weight:600}
+  table{width:100%;border-collapse:collapse;font-size:14px} th,td{padding:8px;border-bottom:1px solid #eee;text-align:left;vertical-align:top}
+  .wrap{overflow-x:auto}
+  .hide{display:none}
+</style>
+</head>
+<body>
+<h1>Automated Assignment Evaluator</h1>
+<p>Enter the model answer once, then grade one student or a whole class.</p>
+
+<div class="card">
+  <label>Question (optional)</label><input type="text" id="question">
+  <label>Model answer *</label><textarea id="model"></textarea>
+  <label>Key points (comma separated, optional)</label><input type="text" id="keywords" placeholder="e.g. sunlight, chlorophyll, glucose">
+  <label>Max marks</label><input type="number" id="max" value="10" min="1">
+  <div class="row"><button class="alt" onclick="loadSample()">Load sample</button></div>
+</div>
+
+<div class="row">
+  <button class="tab on" id="t1" onclick="tab(1)">Single student</button>
+  <button class="tab" id="t2" onclick="tab(2)">Whole class (CSV)</button>
+</div>
+
+<div id="single" class="card">
+  <label>Student answer</label><textarea id="student"></textarea>
+  <div class="row"><button onclick="evalOne()">Evaluate</button></div>
+</div>
+
+<div id="batch" class="card hide">
+  <label>Class answers (CSV with columns: name,answer)</label>
+  <textarea id="csv" style="height:170px;font-family:monospace;font-size:12px"></textarea>
+  <div class="row">
+    <input type="file" id="file" accept=".csv" onchange="readFile(this)">
+    <button onclick="evalBatch()">Evaluate class</button>
+  </div>
+</div>
+
+<div id="status"></div>
+<div id="result"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+let lastRows = [];
+function el(tag, cls, text){ const e = document.createElement(tag); if(cls) e.className = cls; if(text !== undefined) e.textContent = text; return e; }
+function tab(n){
+  $('single').classList.toggle('hide', n!==1); $('batch').classList.toggle('hide', n!==2);
+  $('t1').classList.toggle('on', n===1); $('t2').classList.toggle('on', n===2);
+  $('result').replaceChildren(); $('status').textContent='';
+}
+async function loadSample(){
+  const d = await (await fetch('/api/sample')).json();
+  $('question').value=d.question; $('model').value=d.model_answer; $('keywords').value=d.keywords;
+  $('max').value=d.max_marks; $('student').value=d.student_answer; $('csv').value=d.csv;
+}
+function readFile(inp){ const f = inp.files[0]; if(!f) return; const r = new FileReader(); r.onload = () => $('csv').value = r.result; r.readAsText(f); }
+function payload(extra){ return JSON.stringify(Object.assign({model_answer:$('model').value, keywords:$('keywords').value, max_marks:$('max').value}, extra)); }
+async function post(url, body){
+  $('status').textContent='Evaluating...'; $('result').replaceChildren();
+  const r = await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body});
+  const d = await r.json();
+  if(d.error){ $('status').textContent='Error: '+d.error; return null; }
+  $('status').textContent=''; return d;
+}
+async function evalOne(){
+  const d = await post('/api/evaluate', payload({student_answer:$('student').value})); if(!d) return;
+  const c = el('div','card'); const top = el('div');
+  top.append(el('span','big', d.marks+' / '+d.max_marks), el('span','grade','Grade '+d.grade));
+  c.append(top, el('p','', d.percentage+'%'));
+  [['Keywords',d.keyword_score],['Similarity',d.similarity],['Completeness',d.completeness]].forEach(x=>c.append(el('span','pill', x[0]+': '+x[1]+'%')));
+  const kw = el('p'); kw.append(el('b','','Key points: '));
+  d.matched.forEach(k=>kw.append(el('span','pill ok','✓ '+k))); d.missing.forEach(k=>kw.append(el('span','pill bad','✗ '+k)));
+  c.append(kw, el('b','','Feedback'));
+  d.feedback.forEach(f=>c.append(el('div', f.startsWith('Warning')?'warn':'', '• '+f)));
+  $('result').append(c);
+}
+async function evalBatch(){
+  const d = await post('/api/batch', payload({csv:$('csv').value})); if(!d) return;
+  lastRows = d.results; const s = d.stats;
+  const c = el('div','card');
+  [['Students',s.students],['Average',s.average],['Highest',s.highest],['Lowest',s.lowest],['Passed',s.passed+'/'+s.students]]
+    .forEach(x=>c.append(el('span','pill', x[0]+': '+x[1])));
+  const w = el('div','wrap'), t = el('table'), h = el('tr');
+  ['Rank','Name','Marks','Grade','Missing key points','Notes'].forEach(x=>h.append(el('th','',x))); t.append(h);
+  d.results.forEach((r,i)=>{
+    const tr = el('tr');
+    [i+1, r.name, r.marks+'/'+r.max_marks, r.grade, r.missing.join(', ') || '-', r.copied?'Possible copying':''].forEach(x=>tr.append(el('td','',x)));
+    t.append(tr);
+  });
+  w.append(t); c.append(w);
+  const b = el('button','', 'Download results CSV'); b.style.marginTop='12px'; b.onclick = download; c.append(b);
+  $('result').append(c);
+}
+function download(){
+  const q = v => '"'+String(v).replace(/"/g,'""')+'"';
+  const lines = ['name,marks,max_marks,percentage,grade,missing_points'];
+  lastRows.forEach(r=>lines.push([q(r.name),r.marks,r.max_marks,r.percentage,r.grade,q(r.missing.join('; '))].join(',')));
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([lines.join('\n')],{type:'text/csv'}));
+  a.download='results.csv'; a.click();
+}
+</script>
+</body>
+</html>
